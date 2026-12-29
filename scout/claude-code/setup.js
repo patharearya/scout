@@ -40,7 +40,7 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
   if (remove) fs.rmSync(home, { recursive: true, force: true });
   else {
     fs.mkdirSync(home, { recursive: true });
-    for (const f of ['hook.js', 'server.js']) fs.copyFileSync(path.join(__dirname, f), path.join(home, f));
+    for (const f of ['hook.js', 'server.js', 'open.ps1']) fs.copyFileSync(path.join(__dirname, f), path.join(home, f));
   }
   if (JSON.stringify(settings) !== before) {
     if (fs.existsSync(file) && !fs.existsSync(file + '.before-scout')) fs.copyFileSync(file, file + '.before-scout');
@@ -48,7 +48,7 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
   }
   if (remove) return console.log('Removed. Claude Code no longer talks to Scout.');
 
-  spawn(process.execPath, [path.join(home, 'server.js')], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  spawn(process.execPath, [path.join(home, 'server.js')], { cwd: home, detached: true, stdio: 'ignore', windowsHide: true }).unref();
   let up = null; for (let i = 0; i < 20 && !up; i++) { await wait(200); up = await call('GET', '/state'); }
   if (up?.app !== 'scout') { console.log(`The settings are in place, but the helper didn't start. Something else may be using port ${PORT}.`); process.exit(1); }
   console.log('Done. Now restart VS Code (or your Claude Code session), send a prompt, and switch to Chrome.');

@@ -9,7 +9,7 @@ const RANK = { permission: 0, question: 1, finished: 2 };
 // code: { [sessionId]: { state, title, rev, alert, id } } for Claude Code in VS Code or a terminal
 let chats = {}, code = {}, pipTab = null, nextId = 1;
 const loaded = chrome.storage.session.get(['chats', 'code', 'pipTab', 'nextId']).then(s => {
-  chats = s.chats || {}; code = s.code || {}; pipTab = s.pipTab ?? null; nextId = s.nextId || 1;
+  chats = s.chats || {}; code = s.code || {}; for (const id in code) code[id].opening = false; pipTab = s.pipTab ?? null; nextId = s.nextId || 1;
 });
 const settings = async () => ({ ...DEFAULTS, ...(await chrome.storage.local.get(DEFAULTS)) });
 
@@ -35,7 +35,7 @@ function viewFor(tabId, set) {
     onlyCode: !Object.values(chats).some(c => c.state === 'working') && Object.values(code).some(c => c.state === 'working'),
     hasChat: Object.keys(chats).length > 0,
     more: Math.max(0, list.length - 1),
-    alert: top && { code: top[1].app, sid: top[1].app && top[0], tabId: top[1].app ? undefined : +top[0], id: top[1].id, kind: top[1].alert, title: top[1].title,
+    alert: top && { code: top[1].app, canOpen: top[1].app === 'VS Code' && helper >= 2, opening: top[1].opening, sid: top[1].app && top[0], tabId: top[1].app ? undefined : +top[0], id: top[1].id, kind: top[1].alert, title: top[1].title,
       text: top[1].text, path: top[1].path, canAnswer: top[1].canAnswer, failed: top[1].failed, sending: top[1].sending }
   };
 }
@@ -182,7 +182,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type === 'answer') answer(msg);
   if (msg.type === 'pip') run(async () => { if (msg.open) pipTab = tabId; else if (pipTab === tabId) pipTab = null; await publish(); });
   if (msg.type === 'settings') run(publish);
-  if (msg.type === 'code-status') { link(); setTimeout(() => reply(linked), 600); return true; }
+  if (msg.type === 'open-code') openCode(msg.sid ?? Object.keys(code).find(id => code[id].state === 'working'), tabId);
+  if (msg.type === 'code-status') { link(); setTimeout(() => reply(!linked ? 'Not set up' : helper < 2 ? 'Run setup again' : 'Connected'), 600); return true; }
   if (msg.type === 'report') {
     (async () => {
       const tabs = [];
@@ -195,7 +196,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 
 chrome.notifications.onClicked.addListener(nid => run(async () => {
   chrome.notifications.clear(nid);
-  if (nid.startsWith('scout-code-')) { clearCode(nid.slice(11)); return publish(); }
+  if (nid.startsWith('scout-code-')) { openCode(nid.slice(11)); return; }
   const id = +nid.replace('scout-', '');
   await goTo(id); seen(id); await publish();
 }));
@@ -215,8 +216,8 @@ chrome.tabs.onUpdated.addListener((id, info) => { if (info.status === 'loading' 
 // ---- Claude Code (VS Code and terminal) ----
 // A small helper on this computer (claude-code/server.js) knows what Claude Code is doing.
 // If it isn't set up, these requests just fail and nothing else changes.
-const HELPER = 'http://127.0.0.1:47615/state?since=';
-let linked = false, linking = false;
+const HELPER = 'http://127.0.0.1:47615/';
+let helper = 0, linked = false, linking = false;
 async function link() {
   if (linking) return;
   linking = true;
@@ -224,11 +225,11 @@ async function link() {
   for (;;) {
     let s;
     try {
-      const r = await fetch(HELPER + since, { headers: { 'x-scout': '1' }, cache: 'no-store', signal: AbortSignal.timeout(25000) });
+      const r = await fetch(HELPER + 'state?since=' + since, { headers: { 'x-scout': '1' }, cache: 'no-store', signal: AbortSignal.timeout(25000) });
       s = r.ok && await r.json();
     } catch {}
     if (s?.app !== 'scout') break;
-    linked = true;
+    linked = true; helper = s.version;
     if (s.seq !== since) { since = s.seq; await run(async () => { await updateCode(s); await publish(); }); }
     else await chrome.runtime.getPlatformInfo(); // keeps Chrome from pausing this script
   }
@@ -258,6 +259,20 @@ async function raiseCode(sid, kind) {
   if (!set.on || !inChrome) return;
   if (set.sound) playSound(kind);
   if (!(await creatureVisible())) chrome.notifications.create('scout-code-' + sid, { type: 'basic', iconUrl: 'icons/128.png', title: HEADLINE[kind], message: c.title });
+}
+// Go to VS Code. The helper brings its window forward. If it can't, open a vscode:// link,
+// which works too but makes Chrome ask first.
+async function openCode(sid, tabId) {
+  const c = code[sid];
+  if (!c || c.app !== 'VS Code' || c.opening) return;
+  await run(async () => { c.opening = true; await publish(); });
+  let r = null;
+  try { r = await (await fetch(HELPER + 'open?id=' + encodeURIComponent(sid), { method: 'POST', headers: { 'x-scout': '1' }, signal: AbortSignal.timeout(10000) })).json(); } catch {}
+  if (!r?.ok && r?.url?.startsWith('vscode://file/')) {
+    const id = tabId ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id;
+    if (id !== undefined) await chrome.tabs.update(id, { url: r.url }).catch(() => {});
+  }
+  await run(async () => { c.opening = false; if (code[sid] === c && c.alert) clearCode(sid); await publish(); });
 }
 function clearCode(sid) {
   if (code[sid]) code[sid].alert = null;

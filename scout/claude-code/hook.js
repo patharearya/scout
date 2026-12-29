@@ -10,7 +10,7 @@ const asks = t => /[?？]["'”’)\]*_]*\s*$/.test(String(t || '').trim());
 function send(body, tries) {
   const again = () => {
     if (tries <= 0) return process.exit(0);
-    if (tries === 12) spawn(process.execPath, [path.join(__dirname, 'server.js')], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    if (tries === 12) spawn(process.execPath, [path.join(__dirname, 'server.js')], { cwd: __dirname, detached: true, stdio: 'ignore', windowsHide: true }).unref();
     setTimeout(() => send(body, tries - 1), 150);
   };
   const req = http.request({ host: '127.0.0.1', port: PORT, path: '/event', method: 'POST', timeout: 1500,
@@ -25,7 +25,7 @@ let input = '';
 process.stdin.on('data', d => (input += d)).on('end', () => {
   let i; try { i = JSON.parse(input); } catch { process.exit(0); }
   send(JSON.stringify({
-    at, event: i.hook_event_name, session: i.session_id, cwd: i.cwd, transcript: i.transcript_path,
+    at, event: i.hook_event_name, session: i.session_id, cwd: i.cwd, root: process.env.CLAUDE_PROJECT_DIR, transcript: i.transcript_path,
     tool: i.tool_name, notice: i.notification_type, sub: !!i.agent_id, asks: asks(i.last_assistant_message),
     vscode: /vscode/i.test(process.env.CLAUDE_CODE_ENTRYPOINT || '')
   }), 12);

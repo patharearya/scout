@@ -125,7 +125,8 @@
     const pal = el('button', 'pal'); pal.append(draw(ART));
     pal.addEventListener('click', e => { if (!e.isTrusted) return;
       const a = view?.alert;
-      if (a?.code) post({ type: 'dismiss', sid: a.sid, id: a.id }); else post({ type: 'open', tabId: a?.tabId });
+      if (a?.canOpen || (!a && view?.onlyCode)) post({ type: 'open-code', sid: a?.sid });
+      else if (a?.code) post({ type: 'dismiss', sid: a.sid, id: a.id }); else post({ type: 'open', tabId: a?.tabId });
     });
     dock.append(pal); wrap.append(slot, dock); root.append(wrap);
     if (doc === document && onClaude && 'documentPictureInPicture' in window)
@@ -150,7 +151,7 @@
         const cls = `wrap ${mood} ${v.pip && doc !== document ? 'pip' : v.corner}`;
         if (wrap.className !== cls) wrap.className = cls; // don't restart animations for nothing
         pal.setAttribute('aria-label', v.hasChat ? 'Go to Claude' : 'Scout');
-        pal.title = a?.code ? 'Close this' : a ? 'Go to this chat' : v.onlyCode ? 'Claude is working in Claude Code.' : v.working ? 'Claude is working. Click to go there.' : 'Nothing running';
+        pal.title = a?.canOpen ? 'Go to VS Code' : a?.code ? 'Close this' : a ? 'Go to this chat' : v.onlyCode ? 'Claude is working in Claude Code.' : v.working ? 'Claude is working. Click to go there.' : 'Nothing running';
         const key = a ? JSON.stringify([a, v.more]) : '';
         if (key === shown) return;
         shown = key; slot.replaceChildren();
@@ -163,8 +164,10 @@
         if (a.failed) bub.append(el('div', 'more', "I couldn't tell if that went through. Please check in Claude."));
         const row = el('div', 'row');
         const go = main => btn(main ? 'main' : '', 'Go back to Claude', () => post({ type: 'open', tabId: a.tabId }));
-        if (a.code && a.kind !== 'finished') bub.append(el('div', 'ask', `Answer it in ${a.code === 'VS Code' ? 'VS Code' : 'your terminal'}.`));
-        if (a.code) row.append(btn('main', 'Got it', () => post({ type: 'dismiss', sid: a.sid, id: a.id })));
+        if (a.code && !a.canOpen && a.kind !== 'finished') bub.append(el('div', 'ask', `Answer it in ${a.code === 'VS Code' ? 'VS Code' : 'your terminal'}.`));
+        if (a.opening) row.append(el('div', 'chat', 'Opening VS Code…'));
+        else if (a.canOpen) row.append(btn('main', 'Go to VS Code', () => post({ type: 'open-code', sid: a.sid })));
+        else if (a.code) row.append(btn('main', 'Got it', () => post({ type: 'dismiss', sid: a.sid, id: a.id })));
         else if (a.sending) row.append(el('div', 'chat', 'Sending your answer…'));
         else if (a.kind === 'permission' && a.canAnswer) {
           const reply = ans => () => { row.querySelectorAll('button').forEach(b => (b.disabled = true)); post({ type: 'answer', answer: ans, tabId: a.tabId, id: a.id }); };

@@ -1,8 +1,8 @@
 // The helper. Keeps a list of Claude Code sessions and whether each one is working,
 // finished or waiting. Scout asks it for that list. It only answers programs on this
 // computer, and it only shares folder names and states, never prompts or replies.
-const http = require('http'), fs = require('fs'), path = require('path'), os = require('os');
-const PORT = +process.env.SCOUT_PORT || 47615, VERSION = 1;
+const http = require('http'), fs = require('fs'), path = require('path'), os = require('os'), { spawn } = require('child_process');
+const PORT = +process.env.SCOUT_PORT || 47615, VERSION = 2;
 const PROJECTS = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
 const STALE = 20 * 60e3, QUIT_AFTER = 12 * 3600e3;
 
@@ -18,7 +18,9 @@ function changed() { seq++; const w = waiting; waiting = []; for (const f of w) 
 function note(id, info) {
   let s = sessions.get(id);
   if (!s) sessions.set(id, (s = { state: '', at: 0, rev: 0, since: 0, title: 'Claude Code', vscode: false }));
-  if (info.cwd) s.title = String(info.cwd).split(/[\\/]/).filter(Boolean).pop() || s.title;
+  // The folder that's open in VS Code. Claude can move into other folders, so keep the first one.
+  const folder = info.root ? String(info.root).replace(/^\/([a-z])\//i, '$1:/') : s.folder || info.cwd;
+  if (folder) { s.folder = String(folder); s.title = s.folder.split(/[\\/]/).filter(Boolean).pop() || s.title; }
   if (info.vscode) s.vscode = true;
   if (info.file) s.file = info.file;
   return s;
@@ -36,7 +38,7 @@ function set(id, state, at, info = {}) {
 
 function onEvent(e) {
   if (!e || typeof e.session !== 'string') return;
-  const info = { cwd: e.cwd, vscode: e.vscode, file: e.transcript }, at = +e.at || Date.now();
+  const info = { cwd: e.cwd, root: e.root, vscode: e.vscode, file: e.transcript }, at = +e.at || Date.now();
   note(e.session, info);
   if (e.sub) return; // helpers that Claude starts don't count as you waiting
   switch (e.event) {
@@ -120,6 +122,19 @@ setInterval(() => {
   if (Date.now() - lastSeen > QUIT_AFTER) process.exit(0);
 }, 60e3);
 
+// Bring VS Code to the front. If that fails, Scout opens the link instead, and Chrome asks first.
+function open(id, res) {
+  const s = sessions.get(id);
+  if (!s?.folder) return reply(res, 200, { ok: false });
+  const url = 'vscode://file/' + s.folder.replace(/\\/g, '/').replace(/^\//, '').split('/').map(encodeURIComponent).join('/').replace(/^([a-z])%3A/i, '$1:');
+  const done = ok => { if (!res.writableEnded) reply(res, 200, { ok, url }); };
+  const [cmd, ...args] = process.platform === 'win32'
+    ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'open.ps1')]
+    : process.platform === 'darwin' ? ['open', '-a', 'Visual Studio Code', s.folder] : ['code', s.folder];
+  const p = spawn(cmd, args, { env: { ...process.env, SCOUT_FOLDER: s.title }, cwd: __dirname, stdio: 'ignore', windowsHide: true, timeout: 8000 });
+  p.on('error', () => done(false)); p.on('exit', c => done(c === 0));
+}
+
 const server = http.createServer((req, res) => {
   // Websites can't add this header without permission, which is never given, so they can't
   // read this. The other two checks stop a site from pretending to be this computer.
@@ -133,6 +148,7 @@ const server = http.createServer((req, res) => {
     const t = setTimeout(done, 20e3); waiting.push(done); res.on('close', () => { clearTimeout(t); waiting = waiting.filter(f => f !== done); });
     return;
   }
+  if (req.method === 'POST' && url.pathname === '/open') return open(url.searchParams.get('id'), res);
   if (req.method === 'POST' && (url.pathname === '/event' || url.pathname === '/quit') && !origin) {
     let body = '';
     req.on('data', d => { body += d; if (body.length > 1e5) req.destroy(); });

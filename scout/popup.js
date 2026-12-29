@@ -11,4 +11,4 @@ document.getElementById('report').addEventListener('click', async e => {
   const b = e.target, r = await chrome.runtime.sendMessage({ type: 'report' });
   await navigator.clipboard.writeText(JSON.stringify(r, null, 1)).then(() => (b.textContent = 'Copied'), () => (b.textContent = "Couldn't copy"));
 });
-chrome.runtime.sendMessage({ type: 'code-status' }).then(on => (document.getElementById('code').textContent = on ? 'Connected' : 'Not set up'));
+chrome.runtime.sendMessage({ type: 'code-status' }).then(s => (document.getElementById('code').textContent = s));
