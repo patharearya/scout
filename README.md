@@ -33,6 +33,20 @@ It also:
 
 To float Scout above other apps, hover over it on claude.ai and click **Keep on top of all apps**. Keep that Claude tab open.
 
+## Use it with Claude Code in VS Code (optional)
+
+Scout can also tell you when Claude Code finishes in VS Code or a terminal, while you're in Chrome. You need [Node.js](https://nodejs.org) installed.
+
+1. Open a terminal in the `scout` folder and run `node claude-code/setup.js`.
+2. Restart VS Code.
+3. Send Claude Code a prompt and switch to Chrome.
+
+Click Scout's toolbar icon to check that **VS Code alerts** says "Connected". To undo it, run `node claude-code/setup.js --remove`.
+
+Setup adds a few hooks to your Claude settings and keeps a backup next to them. The hooks report to a small helper that runs only on your computer. It passes on folder names and whether Claude is working, done or waiting, never your prompts, code or replies.
+
+You answer questions and permission requests in VS Code, not in Scout.
+
 ## Safety and privacy
 
 - **Yes only allows something once.** It never presses "Always allow".
@@ -50,6 +64,7 @@ To float Scout above other apps, hover over it on claude.ai and click **Keep on 
 | `buddy.js` | Draws the creature and its speech bubble |
 | `creature.js`, `trim.js` | Handle your own pictures |
 | `popup.js`, `sound.js` | Settings and sounds |
+| `claude-code/` | The optional helper for VS Code and the terminal |
 
 It's plain JavaScript with no build step and no libraries.
 
@@ -63,7 +78,7 @@ It's plain JavaScript with no build step and no libraries.
 
 - It reads Claude's web page, so a redesign can break it. The rules are at the top of `detect.js`.
 - Telling a question from a finished reply is a guess based on the text.
-- It works with claude.ai in Chrome, in English. It can't see the Claude desktop app.
+- It works with claude.ai in Chrome, in English, and with Claude Code if you set that up. It can't see normal chats in the Claude desktop app.
 - Chrome doesn't let extensions draw on its own pages, such as the new tab page. You get a computer notification there instead.
 
 ## Tests

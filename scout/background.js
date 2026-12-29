@@ -6,9 +6,10 @@ const DEFAULTS = { on: true, sound: true, corner: 'right', size: 'medium' };
 const RANK = { permission: 0, question: 1, finished: 2 };
 
 // chats: { [tabId]: { state, path, title, text, canAnswer, alert, id } }
-let chats = {}, pipTab = null, nextId = 1;
-const loaded = chrome.storage.session.get(['chats', 'pipTab', 'nextId']).then(s => {
-  chats = s.chats || {}; pipTab = s.pipTab ?? null; nextId = s.nextId || 1;
+// code: { [sessionId]: { state, title, rev, alert, id } } for Claude Code in VS Code or a terminal
+let chats = {}, code = {}, pipTab = null, nextId = 1;
+const loaded = chrome.storage.session.get(['chats', 'code', 'pipTab', 'nextId']).then(s => {
+  chats = s.chats || {}; code = s.code || {}; pipTab = s.pipTab ?? null; nextId = s.nextId || 1;
 });
 const settings = async () => ({ ...DEFAULTS, ...(await chrome.storage.local.get(DEFAULTS)) });
 
@@ -25,24 +26,24 @@ async function lookingAt(tabId) {
 
 function viewFor(tabId, set) {
   const isPip = tabId === pipTab;
-  const list = Object.entries(chats)
-    .filter(([id, c]) => c.alert && (isPip || +id !== tabId))
+  const list = [...Object.entries(chats).filter(([id, c]) => c.alert && (isPip || +id !== tabId)), ...Object.entries(code).filter(([, c]) => c.alert)]
     .sort((a, b) => RANK[a[1].alert] - RANK[b[1].alert] || a[1].id - b[1].id);
   const [top] = list;
   return {
     type: 'view', on: set.on, corner: set.corner, size: set.size, pip: isPip, hideInPage: pipTab !== null,
-    working: Object.values(chats).some(c => c.state === 'working'),
+    working: [...Object.values(chats), ...Object.values(code)].some(c => c.state === 'working'),
+    onlyCode: !Object.values(chats).some(c => c.state === 'working') && Object.values(code).some(c => c.state === 'working'),
     hasChat: Object.keys(chats).length > 0,
     more: Math.max(0, list.length - 1),
-    alert: top && { tabId: +top[0], id: top[1].id, kind: top[1].alert, title: top[1].title,
+    alert: top && { code: top[1].app, sid: top[1].app && top[0], tabId: top[1].app ? undefined : +top[0], id: top[1].id, kind: top[1].alert, title: top[1].title,
       text: top[1].text, path: top[1].path, canAnswer: top[1].canAnswer, failed: top[1].failed, sending: top[1].sending }
   };
 }
 
 async function publish() {
-  await chrome.storage.session.set({ chats, pipTab, nextId });
+  await chrome.storage.session.set({ chats, code, pipTab, nextId });
   const set = await settings();
-  const count = Object.values(chats).filter(c => c.alert).length;
+  const count = [...Object.values(chats), ...Object.values(code)].filter(c => c.alert).length;
   chrome.action.setBadgeText({ text: count && set.on ? String(count) : '' });
   chrome.action.setBadgeBackgroundColor({ color: '#C8432B' });
   const ids = new Set((await chrome.tabs.query({ active: true })).map(t => t.id));
@@ -176,26 +177,30 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (id === undefined) return;
     await goTo(id); seen(id); await publish();
   });
-  if (msg.type === 'dismiss') run(async () => { if (chats[msg.tabId]?.id === msg.id) clearAlert(msg.tabId); await publish(); });
+  if (msg.type === 'dismiss' && msg.sid) run(async () => { if (code[msg.sid]?.id === msg.id) clearCode(msg.sid); await publish(); });
+  else if (msg.type === 'dismiss') run(async () => { if (chats[msg.tabId]?.id === msg.id) clearAlert(msg.tabId); await publish(); });
   if (msg.type === 'answer') answer(msg);
   if (msg.type === 'pip') run(async () => { if (msg.open) pipTab = tabId; else if (pipTab === tabId) pipTab = null; await publish(); });
   if (msg.type === 'settings') run(publish);
+  if (msg.type === 'code-status') { link(); setTimeout(() => reply(linked), 600); return true; }
   if (msg.type === 'report') {
     (async () => {
       const tabs = [];
       for (const t of await chrome.tabs.query({ url: CLAUDE })) tabs.push(await chrome.tabs.sendMessage(t.id, { type: 'report' }).catch(() => 'no answer (reload this Claude tab)'));
-      reply({ version: chrome.runtime.getManifest().version, history, tabs });
+      reply({ version: chrome.runtime.getManifest().version, history, tabs, claudeCode: { linked, states: Object.values(code).map(c => `${c.app}: ${c.state}`) } });
     })();
     return true;
   }
 });
 
 chrome.notifications.onClicked.addListener(nid => run(async () => {
-  const id = +nid.replace('scout-', ''); chrome.notifications.clear(nid);
+  chrome.notifications.clear(nid);
+  if (nid.startsWith('scout-code-')) { clearCode(nid.slice(11)); return publish(); }
+  const id = +nid.replace('scout-', '');
   await goTo(id); seen(id); await publish();
 }));
-chrome.tabs.onActivated.addListener(({ tabId }) => run(async () => { if (await lookingAt(tabId)) seen(tabId); await publish(); }));
-chrome.windows.onFocusChanged.addListener(w => { if (w !== chrome.windows.WINDOW_ID_NONE) run(async () => {
+chrome.tabs.onActivated.addListener(({ tabId }) => { link(); run(async () => { if (await lookingAt(tabId)) seen(tabId); await publish(); }); });
+chrome.windows.onFocusChanged.addListener(w => { if (w === chrome.windows.WINDOW_ID_NONE) return; link(); run(async () => {
   const [t] = await chrome.tabs.query({ active: true, windowId: w });
   if (t) seen(t.id);
   await publish();
@@ -207,9 +212,63 @@ const forget = tabId => run(async () => {
 chrome.tabs.onRemoved.addListener(forget);
 chrome.tabs.onUpdated.addListener((id, info) => { if (info.status === 'loading' && info.url && !info.url.startsWith('https://claude.ai/')) forget(id); });
 
+// ---- Claude Code (VS Code and terminal) ----
+// A small helper on this computer (claude-code/server.js) knows what Claude Code is doing.
+// If it isn't set up, these requests just fail and nothing else changes.
+const HELPER = 'http://127.0.0.1:47615/state?since=';
+let linked = false, linking = false;
+async function link() {
+  if (linking) return;
+  linking = true;
+  let since = 0;
+  for (;;) {
+    let s;
+    try {
+      const r = await fetch(HELPER + since, { headers: { 'x-scout': '1' }, cache: 'no-store', signal: AbortSignal.timeout(25000) });
+      s = r.ok && await r.json();
+    } catch {}
+    if (s?.app !== 'scout') break;
+    linked = true;
+    if (s.seq !== since) { since = s.seq; await run(async () => { await updateCode(s); await publish(); }); }
+    else await chrome.runtime.getPlatformInfo(); // keeps Chrome from pausing this script
+  }
+  linking = false;
+  if (linked) { linked = false; await run(async () => { for (const id in code) if (code[id].state === 'working') delete code[id]; await publish(); }); }
+}
+async function updateCode({ sessions, now }) {
+  const ids = new Set(sessions.map(s => s.id));
+  for (const id in code) if (!ids.has(id)) { clearCode(id); delete code[id]; }
+  for (const s of sessions) {
+    const old = code[s.id];
+    if (old?.rev === s.rev) continue;
+    clearCode(s.id);
+    const app = s.vscode ? 'VS Code' : 'Claude Code';
+    code[s.id] = { state: s.state, rev: s.rev, app, title: `${s.title} in ${app}`, alert: null };
+    history.push(`${new Date().toLocaleTimeString()} ${app}: ${s.state}`); history.splice(0, history.length - 20);
+    if (s.state in RANK && now - s.since < 10 * 60e3) await raiseCode(s.id, s.state);
+  }
+}
+async function raiseCode(sid, kind) {
+  const c = code[sid];
+  c.alert = kind; c.id = nextId++;
+  const set = await settings();
+  // If you're not in Chrome, you may well be looking at VS Code, so stay quiet.
+  // The bubble is there when you come back.
+  const inChrome = pipTab !== null || (await chrome.windows.getLastFocused().catch(() => null))?.focused;
+  if (!set.on || !inChrome) return;
+  if (set.sound) playSound(kind);
+  if (!(await creatureVisible())) chrome.notifications.create('scout-code-' + sid, { type: 'basic', iconUrl: 'icons/128.png', title: HEADLINE[kind], message: c.title });
+}
+function clearCode(sid) {
+  if (code[sid]) code[sid].alert = null;
+  chrome.notifications.clear('scout-code-' + sid);
+}
+link();
+
 // Safety net: re-check Claude tabs every 30 seconds in case a page change was missed.
 chrome.alarms.create('check', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(async () => {
+  link();
   for (const t of await chrome.tabs.query({ url: CLAUDE })) {
     const s = await chrome.tabs.sendMessage(t.id, { type: 'get-snapshot' }).catch(() => null);
     if (s) run(async () => { await handle(t.id, s); await publish(); });

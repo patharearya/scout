@@ -1,0 +1,54 @@
+// Tests the Claude Code side: setup, the helper, and what Scout shows for it.
+const { chromium } = require('playwright'), http = require('http'), fs = require('fs'), os = require('os'), path = require('path');
+const { spawnSync, spawn } = require('child_process');
+const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'scout test ')), '.claude'), env = { ...process.env, CLAUDE_CONFIG_DIR: dir };
+const SRC = path.join(__dirname, '../scout/claude-code'), EXT = path.join(__dirname, '../scout'), SHOTS = path.join(__dirname, 'shots');
+const W = ms => new Promise(r => setTimeout(r, ms)); let fails = 0;
+const ok = (n, c, x = '') => { console.log(c ? 'PASS' : 'FAIL', n, c ? '' : JSON.stringify(x)); if (!c) fails++; };
+const setup = (...a) => spawnSync('node', [path.join(SRC, 'setup.js'), ...a], { env, encoding: 'utf8' });
+const hook = (o, vs = true) => spawnSync('node', [path.join(dir, 'scout/hook.js')], { env: { ...env, CLAUDE_CODE_ENTRYPOINT: vs ? 'claude-vscode' : 'cli' }, input: JSON.stringify(o), encoding: 'utf8' });
+const get = (headers = { 'x-scout': '1' }) => new Promise(r => http.get({ host: '127.0.0.1', port: 47615, path: '/state', headers }, s => { let b = ''; s.on('data', d => b += d).on('end', () => r({ code: s.statusCode, ...JSON.parse(b) })); }).on('error', () => r({})));
+const state = async id => (await get()).sessions?.find(s => s.id === id);
+const E = (hook_event_name, session_id = 'a', more = {}) => ({ hook_event_name, session_id, cwd: '/home/me/My Site', transcript_path: path.join(dir, 'projects/p/' + session_id + '.jsonl'), ...more });
+const log = (id, o) => fs.appendFileSync(path.join(dir, 'projects/p', id + '.jsonl'), JSON.stringify({ timestamp: new Date().toISOString(), cwd: '/home/me/Other', entrypoint: 'claude-vscode', ...o }) + '\n');
+(async () => {
+  fs.mkdirSync(path.join(dir, 'projects/p'), { recursive: true }); fs.mkdirSync(SHOTS, { recursive: true });
+  const mine = { model: 'opus', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }, file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, JSON.stringify(mine));
+  const out = setup(); ok('setup', /^Done/.test(out.stdout), out);
+  let s = JSON.parse(fs.readFileSync(file)); ok('keeps other settings', s.model === 'opus' && s.hooks.Stop[0].hooks[0].command === 'echo mine' && s.hooks.Stop.length === 2, s);
+  setup(); s = JSON.parse(fs.readFileSync(file)); ok('running it twice adds nothing', s.hooks.Stop.length === 2 && s.hooks.PreToolUse.length === 1, s);
+  ok('backup kept', JSON.parse(fs.readFileSync(file + '.before-scout')).hooks.Stop.length === 1);
+  ok('websites are refused', (await get({})).code === 403 && (await get({ 'x-scout': '1', origin: 'https://evil.com' })).code === 403 && (await get({ 'x-scout': '1', host: 'evil.com:47615' })).code === 403);
+
+  const ctx = await chromium.launchPersistentContext('', { headless: false, viewport: { width: 900, height: 600 }, args: ['--disable-extensions-except=' + EXT, '--load-extension=' + EXT] });
+  await ctx.route('https://example.com/**', r => r.fulfill({ contentType: 'text/html', body: '<title>x</title><h1 style="font:28px Georgia;margin:40px">Some other website</h1>' }));
+  const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker'); sw.on('console', m => console.log('SW', m.text()));
+  const pg = await ctx.newPage(); await pg.goto('https://example.com/'); await W(1500);
+  const C = id => sw.evaluate(i => code[i], id), linked = () => sw.evaluate(() => linked), shot = n => pg.screenshot({ path: path.join(SHOTS, n + '.png') });
+  ok('Scout connects', await linked());
+  const h = hook(E('UserPromptSubmit')); ok('hook prints nothing', h.stdout === '' && h.status === 0, h);
+  await W(600); ok('working', (await C('a'))?.state === 'working', await C('a')); await shot('code-1-working');
+  hook(E('PreToolUse', 'a', { tool_name: 'Bash' })); hook(E('Stop', 'a', { agent_id: 'x' })); await W(400); ok('a helper finishing is ignored', (await C('a')).state === 'working');
+  hook(E('Stop', 'a', { last_assistant_message: 'All done.' })); await W(700); ok('finished', (await C('a')).alert === 'finished' && (await C('a')).title === 'My Site in VS Code', await C('a')); await shot('code-2-finished');
+  hook(E('UserPromptSubmit')); await W(500); ok('new prompt clears it', (await C('a')).alert === null);
+  hook(E('PermissionRequest', 'a', { tool_name: 'Bash' })); await W(500); ok('permission', (await C('a')).alert === 'permission', await C('a')); await shot('code-3-permission');
+  log('a', { type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } }); await W(700); ok('approved, working again', (await C('a')).state === 'working', await C('a'));
+  hook(E('Stop', 'a', { last_assistant_message: 'Which one do you want?' })); await W(500); ok('question', (await C('a')).alert === 'question');
+  // VS Code on Windows: no "prompt sent" signal, only the log
+  log('b', { type: 'user', origin: { kind: 'human' }, message: { content: [{ type: 'text', text: '<ide_opened_file>x</ide_opened_file>' }, { type: 'text', text: 'fix it' }] } }); await W(900);
+  ok('log alone shows working', (await C('b'))?.state === 'working' && (await C('b')).app === 'VS Code', await C('b'));
+  log('b', { type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } }); await W(700); ok('stopping Claude yourself is silent', (await C('b')).state === 'stopped' && !(await C('b')).alert, await C('b'));
+  log('b', { type: 'user', origin: { kind: 'human' }, message: { content: 'again' } }); await W(500); log('b', { type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Fixed.' }] } }); await W(700); const rev = (await C('b')).rev;
+  hook(E('Stop', 'b')); await W(500); ok('finish reported twice alerts once', (await C('b')).alert === 'finished' && (await C('b')).rev === rev, await C('b'));
+  log('c', { type: 'assistant', timestamp: new Date(Date.now() - 36e5).toISOString(), message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Old.' }] } }); await W(700); ok('old sessions are ignored', !(await C('c')));
+  hook(E('UserPromptSubmit', 'e')); hook(E('SessionEnd', 'e')); log('e', { type: 'user', origin: { kind: 'human' }, timestamp: new Date(Date.now() - 3000).toISOString(), message: { content: 'x' } }); await W(800); ok('an ended session stays ended', (await C('e')).state === 'stopped', await C('e'));
+  // helper stops and comes back by itself on the next prompt
+  await new Promise(r => http.request({ host: '127.0.0.1', port: 47615, path: '/quit', method: 'POST', headers: { 'x-scout': '1' } }, x => { x.resume(); x.on('end', r); }).end()); await W(900);
+  ok('notices the helper is gone', !(await linked())); hook(E('UserPromptSubmit', 'd')); await sw.evaluate(() => { link(); }); await W(200); await W(900); ok('helper restarts itself', (await C('d'))?.state === 'working', await C('d'));
+  await W(33000); ok('still connected after 33 seconds', await linked()); hook(E('Stop', 'd')); await W(600); ok('and still hears about it', (await C('d')).alert === 'finished');
+  await ctx.close();
+  setup('--remove'); s = JSON.parse(fs.readFileSync(file)); ok('remove puts settings back', JSON.stringify(s) === JSON.stringify(mine), s); ok('helper stopped', !(await get()).app);
+  fs.writeFileSync(file, '{oops'); ok('broken settings are left alone', setup().status === 1 && fs.readFileSync(file, 'utf8') === '{oops');
+  console.log(fails ? fails + ' failed' : 'All passed'); process.exit(fails ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });

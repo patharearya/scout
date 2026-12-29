@@ -1,6 +1,6 @@
 {
   "name": "scout",
   "private": true,
-  "scripts": { "test": "node test/extension.test.js" },
+  "scripts": { "test": "node test/extension.test.js && node test/claude-code.test.js" },
   "devDependencies": { "playwright": "^1.63.0" }
 }

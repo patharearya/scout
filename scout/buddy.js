@@ -123,7 +123,10 @@
     const wrap = el('div', 'wrap'), slot = el('div', 'slot'), dock = el('div', 'dock');
     slot.setAttribute('role', 'status');
     const pal = el('button', 'pal'); pal.append(draw(ART));
-    pal.addEventListener('click', e => { if (e.isTrusted) post({ type: 'open', tabId: view?.alert?.tabId }); });
+    pal.addEventListener('click', e => { if (!e.isTrusted) return;
+      const a = view?.alert;
+      if (a?.code) post({ type: 'dismiss', sid: a.sid, id: a.id }); else post({ type: 'open', tabId: a?.tabId });
+    });
     dock.append(pal); wrap.append(slot, dock); root.append(wrap);
     if (doc === document && onClaude && 'documentPictureInPicture' in window)
       dock.append(btn('pop', 'Keep on top of all apps', popOut));
@@ -147,20 +150,22 @@
         const cls = `wrap ${mood} ${v.pip && doc !== document ? 'pip' : v.corner}`;
         if (wrap.className !== cls) wrap.className = cls; // don't restart animations for nothing
         pal.setAttribute('aria-label', v.hasChat ? 'Go to Claude' : 'Scout');
-        pal.title = a ? 'Go to this chat' : v.working ? 'Claude is working. Click to go there.' : 'Nothing running';
+        pal.title = a?.code ? 'Close this' : a ? 'Go to this chat' : v.onlyCode ? 'Claude is working in Claude Code.' : v.working ? 'Claude is working. Click to go there.' : 'Nothing running';
         const key = a ? JSON.stringify([a, v.more]) : '';
         if (key === shown) return;
         shown = key; slot.replaceChildren();
         if (!a) return;
         const bub = el('div', 'bubble ' + a.kind);
-        bub.append(el('div', 'say', SAY[a.kind]), el('div', 'chat', a.title));
-        const x = btn('x', '×', () => post({ type: 'dismiss', tabId: a.tabId, id: a.id })); x.setAttribute('aria-label', 'Dismiss');
+        bub.append(el('div', 'say', a.code && a.kind === 'permission' ? 'I need your permission!' : SAY[a.kind]), el('div', 'chat', a.title));
+        const x = btn('x', '×', () => post({ type: 'dismiss', tabId: a.tabId, sid: a.sid, id: a.id })); x.setAttribute('aria-label', 'Dismiss');
         bub.append(x);
         if (a.text) bub.append(el('div', 'ask', a.text));
         if (a.failed) bub.append(el('div', 'more', "I couldn't tell if that went through. Please check in Claude."));
         const row = el('div', 'row');
         const go = main => btn(main ? 'main' : '', 'Go back to Claude', () => post({ type: 'open', tabId: a.tabId }));
-        if (a.sending) row.append(el('div', 'chat', 'Sending your answer…'));
+        if (a.code && a.kind !== 'finished') bub.append(el('div', 'ask', `Answer it in ${a.code === 'VS Code' ? 'VS Code' : 'your terminal'}.`));
+        if (a.code) row.append(btn('main', 'Got it', () => post({ type: 'dismiss', sid: a.sid, id: a.id })));
+        else if (a.sending) row.append(el('div', 'chat', 'Sending your answer…'));
         else if (a.kind === 'permission' && a.canAnswer) {
           const reply = ans => () => { row.querySelectorAll('button').forEach(b => (b.disabled = true)); post({ type: 'answer', answer: ans, tabId: a.tabId, id: a.id }); };
           row.append(btn('main', 'Yes', reply('yes')), btn('', 'No', reply('no')), btn('see', 'See chat', () => post({ type: 'open', tabId: a.tabId })));
