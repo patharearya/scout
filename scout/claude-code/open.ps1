@@ -1,5 +1,6 @@
 # Brings the VS Code window for a folder to the front (Windows).
 # The folder name comes from SCOUT_FOLDER. Exits 0 if that window is now in front.
+# With SCOUT_WAIT set, it changes nothing: it waits until you look at that window yourself.
 $folder = $env:SCOUT_FOLDER
 Add-Type -TypeDefinition @'
 using System;
@@ -30,6 +31,11 @@ public static class ScoutWindows {
     }, IntPtr.Zero);
     return list;
   }
+  public static ScoutWindow Current() {
+    IntPtr h = GetForegroundWindow();
+    foreach (var w in All()) if (w.Handle == h) return w;
+    return null;
+  }
   static bool Front(IntPtr h) { System.Threading.Thread.Sleep(120); return GetForegroundWindow() == h; }
   public static bool Show(IntPtr h) {
     if (IsIconic(h)) ShowWindow(h, 9);
@@ -51,7 +57,25 @@ function Select-Window($windows, $folder) {
 }
 
 if ($env:SCOUT_TEST) { return }
-$ids = @(Get-Process -Name 'Code', 'Code - Insiders', 'VSCodium', 'Cursor', 'Windsurf' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-$window = Select-Window @([ScoutWindows]::All() | Where-Object { $ids -contains $_.Pid }) $folder
+function Get-EditorWindows {
+  $ids = @(Get-Process -Name 'Code', 'Code - Insiders', 'VSCodium', 'Cursor', 'Windsurf' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+  @([ScoutWindows]::All() | Where-Object { $ids -contains $_.Pid })
+}
+if ($env:SCOUT_WAIT) {
+  $last = [IntPtr]::Zero
+  $end = (Get-Date).AddHours(3)
+  while ((Get-Date) -lt $end) {
+    $now = [ScoutWindows]::Current()
+    # Only look closer when you switch windows, or when the title could have changed.
+    if ($now -and ($now.Handle -ne $last -or $now.Title -like '*Visual Studio Code*' -or $now.Title -like '*Cursor*')) {
+      $last = $now.Handle
+      $target = Select-Window @(Get-EditorWindows) $folder
+      if ($target -and $target.Handle -eq $now.Handle) { exit 0 }
+    }
+    Start-Sleep -Milliseconds 600
+  }
+  exit 1
+}
+$window = Select-Window @(Get-EditorWindows) $folder
 if ($window -and [ScoutWindows]::Show($window.Handle)) { exit 0 }
 exit 1

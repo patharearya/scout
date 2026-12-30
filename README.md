@@ -45,7 +45,9 @@ Click Scout's toolbar icon to check that **VS Code alerts** says "Connected". To
 
 Setup adds a few hooks to your Claude settings and keeps a backup next to them. The hooks report to a small helper that runs only on your computer. It passes on folder names and whether Claude is working, done or waiting, never your prompts, code or replies.
 
-You answer questions and permission requests in VS Code, not in Scout. **Go to VS Code** in the bubble takes you there.
+You answer questions and permission requests in VS Code, not in Scout. **Go to VS Code** in the bubble takes you there. On Windows, Scout also stays quiet about anything you've already seen in VS Code.
+
+If Claude is waiting for background agents, Scout keeps looking busy and says "Finished!" only when the last one is done.
 
 ## Safety and privacy
 

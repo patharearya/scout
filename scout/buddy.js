@@ -157,13 +157,14 @@
         shown = key; slot.replaceChildren();
         if (!a) return;
         const bub = el('div', 'bubble ' + a.kind);
-        bub.append(el('div', 'say', a.code && a.kind === 'permission' ? 'I need your permission!' : SAY[a.kind]), el('div', 'chat', a.title));
+        bub.append(el('div', 'say', a.code && a.kind === 'permission' ? 'I need your permission!' : a.agents && a.kind === 'finished' ? 'I have an update!' : SAY[a.kind]), el('div', 'chat', a.title));
         const x = btn('x', '×', () => post({ type: 'dismiss', tabId: a.tabId, sid: a.sid, id: a.id })); x.setAttribute('aria-label', 'Dismiss');
         bub.append(x);
         if (a.text) bub.append(el('div', 'ask', a.text));
         if (a.failed) bub.append(el('div', 'more', "I couldn't tell if that went through. Please check in Claude."));
         const row = el('div', 'row');
         const go = main => btn(main ? 'main' : '', 'Go back to Claude', () => post({ type: 'open', tabId: a.tabId }));
+        if (a.agents) bub.append(el('div', 'ask', a.agents === 1 ? '1 agent is still working.' : `${a.agents} agents are still working.`));
         if (a.code && !a.canOpen && a.kind !== 'finished') bub.append(el('div', 'ask', `Answer it in ${a.code === 'VS Code' ? 'VS Code' : 'your terminal'}.`));
         if (a.opening) row.append(el('div', 'chat', 'Opening VS Code…'));
         else if (a.canOpen) row.append(btn('main', 'Go to VS Code', () => post({ type: 'open-code', sid: a.sid })));

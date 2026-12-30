@@ -2,7 +2,7 @@
 // finished or waiting. Scout asks it for that list. It only answers programs on this
 // computer, and it only shares folder names and states, never prompts or replies.
 const http = require('http'), fs = require('fs'), path = require('path'), os = require('os'), { spawn } = require('child_process');
-const PORT = +process.env.SCOUT_PORT || 47615, VERSION = 2;
+const PORT = +process.env.SCOUT_PORT || 47615, VERSION = 4;
 const PROJECTS = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
 const STALE = 20 * 60e3, QUIT_AFTER = 12 * 3600e3;
 
@@ -10,14 +10,15 @@ const STALE = 20 * 60e3, QUIT_AFTER = 12 * 3600e3;
 const sessions = new Map(), offsets = new Map();
 let seq = 1, waiting = [], lastSeen = Date.now();
 
+const ENDED = ['finished', 'question'];
 const view = () => ({ app: 'scout', version: VERSION, seq, now: Date.now(),
-  sessions: [...sessions].filter(([, s]) => s.state).map(([id, s]) => ({ id, state: s.state, rev: s.rev, since: s.since, title: s.title, vscode: s.vscode })) });
+  sessions: [...sessions].filter(([, s]) => s.state).map(([id, s]) => ({ id, state: s.state, rev: s.rev, since: s.since, title: s.title, vscode: s.vscode, seen: !!s.seen, agents: ENDED.includes(s.state) ? s.agents : 0 })) });
 const reply = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
 function changed() { seq++; const w = waiting; waiting = []; for (const f of w) f(); }
 
 function note(id, info) {
   let s = sessions.get(id);
-  if (!s) sessions.set(id, (s = { state: '', at: 0, rev: 0, since: 0, title: 'Claude Code', vscode: false }));
+  if (!s) sessions.set(id, (s = { state: '', at: 0, rev: 0, since: 0, title: 'Claude Code', vscode: false, agents: 0, launched: new Set(), auto: false }));
   // The folder that's open in VS Code. Claude can move into other folders, so keep the first one.
   const folder = info.root ? String(info.root).replace(/^\/([a-z])\//i, '$1:/') : s.folder || info.cwd;
   if (folder) { s.folder = String(folder); s.title = s.folder.split(/[\\/]/).filter(Boolean).pop() || s.title; }
@@ -32,9 +33,37 @@ function set(id, state, at, info = {}) {
   if (at < s.at) return;
   s.at = at;
   if (s.state === state) return;
-  if (['finished', 'question'].includes(state) && ['finished', 'question'].includes(s.state)) return; // same ending, reported twice
-  s.state = state; s.since = at; s.rev = ++seq; changed();
+  if (ENDED.includes(state) && ENDED.includes(s.state)) return; // same ending, reported twice
+  // Agents reporting back wake Claude up by themselves. That isn't you sending a prompt.
+  if (state === 'working' && ENDED.includes(s.state)) s.auto = s.agents > 0;
+  s.state = state; s.since = at; s.rev = ++seq; s.seen = false;
+  s.watcher?.kill(); s.watcher = null;
+  if (s.vscode && ['finished', 'question', 'permission'].includes(state)) watchFor(s);
+  changed();
 }
+// Claude's turn is over. If agents are still working, it will carry on when they report back.
+function end(id, state, at, info, agents) {
+  const s = note(id, info);
+  if (at < s.at) return;
+  const n = agents ?? s.launched.size, again = ENDED.includes(s.state);
+  const news = s.agents !== n; s.agents = n;
+  if (again) { s.at = at; if (news) changed(); return; }
+  set(id, state, at, info);
+  // One agent of several came back: not worth interrupting you for. Wait for the last one.
+  if (n && s.auto) { s.seen = true; s.watcher?.kill(); s.watcher = null; changed(); }
+}
+// Notice when you look at that VS Code window, so Scout doesn't tell you what you've already
+// seen. It runs only while something is waiting for you. Windows only for now.
+function watchFor(s) {
+  const cmd = process.env.SCOUT_WAIT_CMD || (process.platform === 'win32' && 'powershell.exe');
+  if (!cmd) return;
+  const rev = s.rev, args = process.env.SCOUT_WAIT_CMD ? [] : ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'open.ps1')];
+  const p = spawn(cmd, args, { env: { ...process.env, SCOUT_FOLDER: s.title, SCOUT_WAIT: '1' }, cwd: __dirname, stdio: 'ignore', windowsHide: true });
+  s.watcher = p;
+  p.on('error', () => {});
+  p.on('exit', c => { if (s.watcher === p) s.watcher = null; if (c === 0 && s.rev === rev) { s.seen = true; changed(); } });
+}
+process.on('exit', () => { for (const s of sessions.values()) s.watcher?.kill(); });
 
 function onEvent(e) {
   if (!e || typeof e.session !== 'string') return;
@@ -42,14 +71,15 @@ function onEvent(e) {
   note(e.session, info);
   if (e.sub) return; // helpers that Claude starts don't count as you waiting
   switch (e.event) {
-    case 'UserPromptSubmit': return set(e.session, 'working', at, info);
+    case 'UserPromptSubmit': set(e.session, 'working', at, info); if (!e.auto) sessions.get(e.session).auto = false; return;
     case 'PreToolUse': return set(e.session, /^(AskUserQuestion|ExitPlanMode)$/.test(e.tool) ? 'question' : 'working', at, info);
     case 'PermissionRequest': return /^(AskUserQuestion|ExitPlanMode)$/.test(e.tool) ? undefined : set(e.session, 'permission', at, info);
     case 'Notification': return e.notice === 'permission_prompt' && sessions.get(e.session).state === 'working' ? set(e.session, 'permission', at, info) : undefined;
-    case 'Stop': return set(e.session, e.asks ? 'question' : 'finished', at, info);
+    case 'Stop': return end(e.session, e.asks ? 'question' : 'finished', at, info, e.agents);
     case 'SessionEnd': { // keep a finished one, so you still hear about it
       const s = sessions.get(e.session);
-      if (['finished', 'question'].includes(s.state)) s.at = Math.max(s.at, at); else set(e.session, 'stopped', at, info);
+      if (s.agents) { s.agents = 0; changed(); }
+      if (ENDED.includes(s.state)) s.at = Math.max(s.at, at); else set(e.session, 'stopped', at, info);
     }
   }
 }
@@ -65,14 +95,19 @@ function onLine(id, file, line) {
   const parts = Array.isArray(c) ? c : [{ type: 'text', text: String(c ?? '') }];
   const text = parts.filter(p => p.type === 'text').map(p => p.text).join('\n').trim();
   const s = sessions.get(id);
+  // Keep our own count of background agents too, for versions of Claude Code that don't list them.
+  if (d.toolUseResult?.status === 'async_launched') note(id, info).launched.add(d.toolUseResult.agentId);
+  for (const m of text.matchAll(/<task-id>([^<]+)<\/task-id>/g)) s?.launched.delete(m[1].trim());
   if (d.type === 'user') {
     if (/^\[Request interrupted by user/.test(text)) return set(id, 'stopped', at, info);
     if (parts.some(p => p.type === 'tool_result')) { if (s && ['permission', 'question'].includes(s.state)) set(id, 'working', at, info); return; }
     const human = d.origin ? d.origin.kind === 'human' : text && !/^<(command|local-command|task-notification|bash)/.test(text);
-    if (human) set(id, 'working', at, info);
+    if (human) { set(id, 'working', at, info); sessions.get(id).auto = false; }
   } else if (d.type === 'assistant') {
-    if (d.isApiErrorMessage) set(id, 'finished', at, info);
-    else if (d.message.stop_reason === 'end_turn' && text) set(id, /[?？]["'”’)\]*_]*$/.test(text) ? 'question' : 'finished', at, info);
+    const over = d.isApiErrorMessage || (d.message.stop_reason === 'end_turn' && text);
+    const state = !d.isApiErrorMessage && /[?？]["'”’)\]*_]*$/.test(text) ? 'question' : 'finished';
+    // Claude's own signal knows more, so let it go first. Once it's in, this one is too old to count.
+    if (over) setTimeout(() => end(id, state, at, info), 1500);
   }
 }
 function readNew(file) {
@@ -117,7 +152,12 @@ setInterval(() => {
     let touched = s.at; try { touched = Math.max(touched, fs.statSync(s.file).mtimeMs); } catch {}
     const quiet = Date.now() - touched;
     if (s.state === 'working' && quiet > STALE) set(id, 'stopped', Date.now());
-    if (s.state !== 'working' && quiet > 6 * 3600e3 && sessions.delete(id)) changed();
+    if (s.agents && ENDED.includes(s.state) && quiet > STALE) { // agents keep their own logs
+      const dir = path.join(path.dirname(s.file || ''), id, 'subagents');
+      let last = 0; try { for (const f of fs.readdirSync(dir)) last = Math.max(last, fs.statSync(path.join(dir, f)).mtimeMs); } catch {}
+      if (Date.now() - last > STALE) { s.agents = 0; s.launched.clear(); changed(); }
+    }
+    if (s.state !== 'working' && quiet > 6 * 3600e3) { s.watcher?.kill(); sessions.delete(id); changed(); }
   }
   if (Date.now() - lastSeen > QUIT_AFTER) process.exit(0);
 }, 60e3);

@@ -24,6 +24,8 @@ async function lookingAt(tabId) {
   } catch { return false; }
 }
 
+// Working, or waiting for its background agents
+const busy = c => c.state === 'working' || c.agents > 0;
 function viewFor(tabId, set) {
   const isPip = tabId === pipTab;
   const list = [...Object.entries(chats).filter(([id, c]) => c.alert && (isPip || +id !== tabId)), ...Object.entries(code).filter(([, c]) => c.alert)]
@@ -31,11 +33,11 @@ function viewFor(tabId, set) {
   const [top] = list;
   return {
     type: 'view', on: set.on, corner: set.corner, size: set.size, pip: isPip, hideInPage: pipTab !== null,
-    working: [...Object.values(chats), ...Object.values(code)].some(c => c.state === 'working'),
-    onlyCode: !Object.values(chats).some(c => c.state === 'working') && Object.values(code).some(c => c.state === 'working'),
+    working: Object.values(chats).some(c => c.state === 'working') || Object.values(code).some(busy),
+    onlyCode: !Object.values(chats).some(c => c.state === 'working') && Object.values(code).some(busy),
     hasChat: Object.keys(chats).length > 0,
     more: Math.max(0, list.length - 1),
-    alert: top && { code: top[1].app, canOpen: top[1].app === 'VS Code' && helper >= 2, opening: top[1].opening, sid: top[1].app && top[0], tabId: top[1].app ? undefined : +top[0], id: top[1].id, kind: top[1].alert, title: top[1].title,
+    alert: top && { code: top[1].app, canOpen: top[1].app === 'VS Code' && helper >= 2, opening: top[1].opening, agents: top[1].agents, sid: top[1].app && top[0], tabId: top[1].app ? undefined : +top[0], id: top[1].id, kind: top[1].alert, title: top[1].title,
       text: top[1].text, path: top[1].path, canAnswer: top[1].canAnswer, failed: top[1].failed, sending: top[1].sending }
   };
 }
@@ -182,13 +184,13 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type === 'answer') answer(msg);
   if (msg.type === 'pip') run(async () => { if (msg.open) pipTab = tabId; else if (pipTab === tabId) pipTab = null; await publish(); });
   if (msg.type === 'settings') run(publish);
-  if (msg.type === 'open-code') openCode(msg.sid ?? Object.keys(code).find(id => code[id].state === 'working'), tabId);
-  if (msg.type === 'code-status') { link(); setTimeout(() => reply(!linked ? 'Not set up' : helper < 2 ? 'Run setup again' : 'Connected'), 600); return true; }
+  if (msg.type === 'open-code') openCode(msg.sid ?? Object.keys(code).find(id => busy(code[id])), tabId);
+  if (msg.type === 'code-status') { link(); setTimeout(() => reply(!linked ? 'Not set up' : helper < 4 ? 'Run setup again' : 'Connected'), 600); return true; }
   if (msg.type === 'report') {
     (async () => {
       const tabs = [];
       for (const t of await chrome.tabs.query({ url: CLAUDE })) tabs.push(await chrome.tabs.sendMessage(t.id, { type: 'report' }).catch(() => 'no answer (reload this Claude tab)'));
-      reply({ version: chrome.runtime.getManifest().version, history, tabs, claudeCode: { linked, states: Object.values(code).map(c => `${c.app}: ${c.state}`) } });
+      reply({ version: chrome.runtime.getManifest().version, history, tabs, claudeCode: { linked, states: Object.values(code).map(c => `${c.app}: ${c.state}${c.agents ? `, ${c.agents} agents` : ''}`) } });
     })();
     return true;
   }
@@ -234,31 +236,40 @@ async function link() {
     else await chrome.runtime.getPlatformInfo(); // keeps Chrome from pausing this script
   }
   linking = false;
-  if (linked) { linked = false; await run(async () => { for (const id in code) if (code[id].state === 'working') delete code[id]; await publish(); }); }
+  if (linked) { linked = false; await run(async () => { for (const id in code) if (busy(code[id])) delete code[id]; await publish(); }); }
 }
 async function updateCode({ sessions, now }) {
   const ids = new Set(sessions.map(s => s.id));
   for (const id in code) if (!ids.has(id)) { clearCode(id); delete code[id]; }
   for (const s of sessions) {
     const old = code[s.id];
-    if (old?.rev === s.rev) continue;
+    if (old?.rev === s.rev) {
+      old.agents = s.agents;
+      if (s.seen && !old.seen) { old.seen = true; clearCode(s.id); } // you've looked at VS Code since
+      continue;
+    }
     clearCode(s.id);
     const app = s.vscode ? 'VS Code' : 'Claude Code';
-    code[s.id] = { state: s.state, rev: s.rev, app, title: `${s.title} in ${app}`, alert: null };
-    history.push(`${new Date().toLocaleTimeString()} ${app}: ${s.state}`); history.splice(0, history.length - 20);
-    if (s.state in RANK && now - s.since < 10 * 60e3) await raiseCode(s.id, s.state);
+    code[s.id] = { state: s.state, rev: s.rev, app, title: `${s.title} in ${app}`, seen: s.seen, agents: s.agents, alert: null };
+    history.push(`${new Date().toLocaleTimeString()} ${app}: ${s.state}${s.agents ? `, ${s.agents} agents` : ''}`); history.splice(0, history.length - 20);
+    if (!(s.state in RANK) || s.seen || now - s.since > 10 * 60e3) continue;
+    if ((await chrome.windows.getLastFocused().catch(() => null))?.focused) await raiseCode(s.id, s.state);
+    // Outside Chrome, you may be looking at VS Code. Give the helper a moment to say so.
+    else setTimeout(() => run(async () => {
+      const c = code[s.id];
+      if (c?.rev === s.rev && !c.seen) { await raiseCode(s.id, s.state); await publish(); }
+    }), 3000);
   }
 }
 async function raiseCode(sid, kind) {
   const c = code[sid];
   c.alert = kind; c.id = nextId++;
   const set = await settings();
-  // If you're not in Chrome, you may well be looking at VS Code, so stay quiet.
-  // The bubble is there when you come back.
+  // In some other app, stay quiet. The bubble is there when you come back.
   const inChrome = pipTab !== null || (await chrome.windows.getLastFocused().catch(() => null))?.focused;
   if (!set.on || !inChrome) return;
   if (set.sound) playSound(kind);
-  if (!(await creatureVisible())) chrome.notifications.create('scout-code-' + sid, { type: 'basic', iconUrl: 'icons/128.png', title: HEADLINE[kind], message: c.title });
+  if (!(await creatureVisible())) chrome.notifications.create('scout-code-' + sid, { type: 'basic', iconUrl: 'icons/128.png', title: c.agents && kind === 'finished' ? 'Claude has an update' : HEADLINE[kind], message: c.title });
 }
 // Go to VS Code. The helper brings its window forward. If it can't, open a vscode:// link,
 // which works too but makes Chrome ask first.

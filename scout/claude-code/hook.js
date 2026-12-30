@@ -7,6 +7,10 @@ const at = Date.now() - Math.round(process.uptime() * 1000); // when Claude star
 // Is the last paragraph a question? Only the yes or no leaves this script, never the text.
 const asks = t => /[?？]["'”’)\]*_]*\s*$/.test(String(t || '').trim());
 
+// How many agents are still working in the background? Commands left running (like a local
+// website) don't count, because they may never end. undefined means Claude didn't say.
+const agents = t => (Array.isArray(t) ? t.filter(x => !/^(shell|monitor)$/i.test(x?.type) && !/complet|fail|kill|stop|cancel|done|error/i.test(x?.status)).length : undefined);
+
 function send(body, tries) {
   const again = () => {
     if (tries <= 0) return process.exit(0);
@@ -26,7 +30,7 @@ process.stdin.on('data', d => (input += d)).on('end', () => {
   let i; try { i = JSON.parse(input); } catch { process.exit(0); }
   send(JSON.stringify({
     at, event: i.hook_event_name, session: i.session_id, cwd: i.cwd, root: process.env.CLAUDE_PROJECT_DIR, transcript: i.transcript_path,
-    tool: i.tool_name, notice: i.notification_type, sub: !!i.agent_id, asks: asks(i.last_assistant_message),
+    tool: i.tool_name, notice: i.notification_type, sub: !!i.agent_id, agents: agents(i.background_tasks), auto: /^\s*</.test(i.prompt || ''), asks: asks(i.last_assistant_message),
     vscode: /vscode/i.test(process.env.CLAUDE_CODE_ENTRYPOINT || '')
   }), 12);
 });
