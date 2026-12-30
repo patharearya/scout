@@ -34,6 +34,10 @@ const log = (id, o) => fs.appendFileSync(path.join(dir, 'projects/p', id + '.jso
   const pg = await ctx.newPage(); await pg.goto('https://example.com/'); await W(1500);
   const C = id => sw.evaluate(i => code[i], id), linked = () => sw.evaluate(() => linked), shot = n => pg.screenshot({ path: path.join(SHOTS, n + '.png') });
   ok('Scout connects', await linked());
+  // added to a page twice at once (right after an install): the first copy must not come back
+  const copies = () => pg.evaluate(() => [...document.documentElement.children].filter(e => e.tagName === 'DIV').length);
+  await sw.evaluate(async () => { const t = (await chrome.tabs.query({ url: 'https://example.com/*' }))[0].id; await Promise.all([1, 2, 3].map(() => chrome.scripting.executeScript({ target: { tabId: t }, files: ['buddy.js'] }))); }); await W(500);
+  ok('only one Scout on a page', await copies() === 1, await copies());
   const h = hook(E('UserPromptSubmit')); ok('hook prints nothing', h.stdout === '' && h.status === 0, h);
   await W(600); ok('working', (await C('a'))?.state === 'working', await C('a')); await shot('code-1-working');
   hook(E('PreToolUse', 'a', { tool_name: 'Bash' })); hook(E('Stop', 'a', { agent_id: 'x' })); await W(400); ok('a helper finishing is ignored', (await C('a')).state === 'working');

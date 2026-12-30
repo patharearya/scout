@@ -182,7 +182,7 @@
   }
 
   const page = createBuddy(document);
-  let floating = null, last = null, pics = {};
+  let floating = null, last = null, pics = {}, replaced = false;
   const loadPics = () => chrome.storage.local.get(['pic', 'talk', 'sleep']).then(p => { pics = p; page.setPics(p); floating?.setPics(p); }).catch(() => {});
   const onPics = c => { if (c.pic || c.talk || c.sleep) loadPics(); };
   chrome.storage.onChanged.addListener(onPics); loadPics();
@@ -196,7 +196,7 @@
     post({ type: 'pip', open: true });
   }
   function show(v) {
-    if (!v) return;
+    if (!v || replaced) return; // a late answer must not bring an old copy back
     last = v;
     if (!v.on || v.hideInPage) page.host.remove();
     else if (!page.host.isConnected) document.documentElement.append(page.host);
@@ -205,8 +205,8 @@
   }
   const listen = (msg, _s, reply) => { if (msg.type === 'view') show(msg); if (msg.type === 'ping') reply(page.host.isConnected || floating ? 'here' : 'hidden'); };
   chrome.runtime.onMessage.addListener(listen);
-  document.addEventListener('scout-buddy-replace', () => { page.host.remove(); try { chrome.runtime.onMessage.removeListener(listen); chrome.storage.onChanged.removeListener(onPics); } catch {} });
+  document.addEventListener('scout-buddy-replace', () => { replaced = true; page.host.remove(); try { chrome.runtime.onMessage.removeListener(listen); chrome.storage.onChanged.removeListener(onPics); } catch {} });
   const hello = () => post({ type: 'hello' }).then(show);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) hello(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !replaced) hello(); });
   hello();
 })();

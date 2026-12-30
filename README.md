@@ -1,5 +1,5 @@
-[![Scout demo: Claude asks for permission and you answer without leaving your tab](docs/demo.gif)](https://patharearya.github.io/scout/scout-demo.mp4)
-*29-second demo animation. [Watch it with sound](https://patharearya.github.io/scout/scout-demo.mp4).*
+[![Scout demo: answering a permission request from another tab, then hearing when Claude Code finishes in VS Code](docs/demo.gif)](https://patharearya.github.io/scout/scout-demo.mp4)
+*44-second demo. Scout is really running; the pages and editor are recreated. [Watch it with sound](https://patharearya.github.io/scout/scout-demo.mp4).*
 
 # Scout
 
